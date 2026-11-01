@@ -1,0 +1,40 @@
+# aroud uptime checker. Lives in the PUBLIC repo BurgtMedia/aroud-uptime as .github/workflows/uptime.yml, next to check.mjs
+# (copied from monitor/ in BurgtMedia/aroud; see monitor/README.md there). Public because Actions minutes are free for
+# public repos; the repo holds no addresses (the list comes from aroud at run time) and the log shows counts only.
+name: Uptime
+
+on:
+  schedule:
+    # Every 5 minutes, off the top of the hour (GitHub delays runs at :00 most).
+    - cron: "2-59/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write # only for the monthly keep-alive commit below
+
+concurrency:
+  group: uptime
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the sites
+        run: node check.mjs
+        env:
+          UPTIME_BASE: https://aroud.ch
+          UPTIME_TOKEN: ${{ secrets.UPTIME_TOKEN }}
+          UPTIME_NTFY_TOPIC: ${{ secrets.UPTIME_NTFY_TOPIC }}
+      # GitHub switches off schedules in public repos after 60 days without activity: one empty commit every 25 days.
+      - name: Keep the schedule alive
+        if: always()
+        run: |
+          if [ $(( $(date +%s) - $(git log -1 --format=%ct) )) -gt 2160000 ]; then
+            git config user.name "aroud-uptime"
+            git config user.email "actions@users.noreply.github.com"
+            git commit --allow-empty -m "Keep the uptime schedule alive"
+            git push
+          fi
