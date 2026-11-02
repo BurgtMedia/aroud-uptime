@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 /**
- * aroud uptime checker. Runs every 5 minutes on GitHub Actions (see README.md), outside our own hosting.
+ * aroud uptime checker, the backup / manual runner. The hourly checks run as a Vercel Cron job (lib/uptime/checker.ts,
+ * same logic); GitHub Actions only fired this every few hours, so it is an extra runner now (see README.md).
  *
  *   1. GET  $UPTIME_BASE/cron/uptime/targets   → which sites to check (Bearer $UPTIME_TOKEN)
  *   2. each site: HTTPS GET of the homepage (redirects followed, 15 s timeout), status 2xx/3xx, response time,
- *      the expected text present, and the days until its certificate expires. A failure is retried once.
+ *      the expected text present, and the days until its certificate expires. A failure is retried twice (after
+ *      20 s and 40 s more), like the Vercel checker: one failed check counts as down.
  *   3. POST $UPTIME_BASE/cron/uptime/report    → one result per site; aroud decides about incidents and alerts.
  *
  * No dependencies (Node 20+). Logs only counts, never addresses: the repo running this can be public.
@@ -19,7 +21,7 @@ const TOKEN = process.env.UPTIME_TOKEN || "";
 const NTFY = process.env.UPTIME_NTFY_TOPIC || "";
 const VERBOSE = process.argv.includes("--verbose");
 const TIMEOUT_MS = 15_000;
-const RETRY_AFTER_MS = 5_000;
+const RETRY_AFTER_MS = [20_000, 40_000];
 const PARALLEL = 8;
 const MAX_BODY = 3 * 1024 * 1024;
 const UA = "aroud-uptime/1.0 (+https://aroud.ch)";
@@ -95,9 +97,10 @@ async function check(target) {
   const at = new Date().toISOString();
   const [first, ssl] = await Promise.all([attempt(target), sslInfo(target.url)]);
   let result = first;
-  if (!first.ok) {
-    // Retry once before calling it a failure: one dropped packet isn't downtime.
-    await sleep(RETRY_AFTER_MS);
+  // One dropped packet isn't downtime: try again after 20 s, then after 40 s more.
+  for (const wait of RETRY_AFTER_MS) {
+    if (result.ok) break;
+    await sleep(wait);
     result = await attempt(target);
   }
   log(`${result.ok ? "UP  " : "DOWN"} #${target.id} ${target.url} ${result.status ?? "-"} ${result.ms ?? "-"} ms ${result.error ?? ""} ssl=${ssl.sslDays ?? "-"}d`);
